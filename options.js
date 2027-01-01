@@ -45,7 +45,13 @@ async function save() {
   const url = s.baseUrls[s.provider];
   if (url && !$("urlRow").hidden) {
     try {
-      const origin = new URL(url).origin + "/*";
+      const u = new URL(url);
+      // En http, la clé et les publications circuleraient en clair sur le réseau.
+      if (u.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(u.hostname)) {
+        status("saved", "Utilise une adresse en https (http n'est accepté que sur ton ordinateur).", false);
+        return false;
+      }
+      const origin = u.origin + "/*";
       const granted = await chrome.permissions.request({ origins: [origin] });
       if (!granted && !/localhost|127\.0\.0\.1/.test(origin)) {
         status("saved", "Autorisation refusée pour cette URL.", false);
@@ -91,7 +97,27 @@ async function init() {
   $("provider").addEventListener("change", () => {
     readProvider();
     s.provider = $("provider").value;
+    $("models").replaceChildren();
+    $("modelsResult").textContent = "";
     fillProvider();
+  });
+
+  $("listModels").addEventListener("click", async () => {
+    if (!(await save())) return;
+    status("modelsResult", "Chargement…", true);
+    try {
+      const list = await cmListModels(s.provider, s.keys[s.provider], s.baseUrls[s.provider]);
+      $("models").replaceChildren(...list.map((m) => new Option(m, m)));
+      status("modelsResult", list.length + " modèle(s) : vide le champ « Modèle » puis clique dedans pour les voir.", true);
+    } catch (e) {
+      status("modelsResult", e.message, false);
+    }
+  });
+
+  $("clearAll").addEventListener("click", async () => {
+    if (!confirm("Effacer tes clés API, tes réglages, tes exemples et les commentaires appris ? C'est définitif.")) return;
+    await chrome.storage.local.remove(["cm_settings", "cm_learned"]);
+    location.reload();
   });
 
   $("toggleKey").addEventListener("click", () => {

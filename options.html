@@ -31,11 +31,15 @@
       </div>
 
       <label for="model">Modèle</label>
-      <input id="model" spellcheck="false">
-      <p class="hint">Laisse vide pour utiliser le modèle par défaut.</p>
+      <input id="model" spellcheck="false" list="models" autocomplete="off">
+      <datalist id="models"></datalist>
+      <p class="hint">Laisse vide pour utiliser le modèle par défaut. S'il est retiré par le fournisseur, un modèle de secours prend le relais.</p>
+      <button type="button" id="listModels" class="ghost">Voir les modèles disponibles</button>
+      <span id="modelsResult" class="status" role="status"></span>
+      <br>
 
       <button type="button" id="test" class="ghost">Tester la connexion</button>
-      <span id="testResult" class="status"></span>
+      <span id="testResult" class="status" role="status"></span>
     </section>
 
     <section>
@@ -54,7 +58,7 @@ Merci pour le partage, c'est exactement ce que je disais à l'équipe la semaine
       <p class="hint">C'est le plus important : plus tes exemples sont variés, plus les propositions te ressembleront.</p>
 
       <button type="button" id="analyze" class="ghost">Analyser mon style automatiquement</button>
-      <span id="analyzeResult" class="status"></span>
+      <span id="analyzeResult" class="status" role="status"></span>
 
       <label for="notes">Description de ton style</label>
       <textarea id="notes" rows="6" placeholder="Ex. : je tutoie tout le monde, phrases courtes, 1 emoji max à la fin, je dis souvent « top » et « franchement », jamais de hashtags."></textarea>
@@ -78,7 +82,7 @@ Merci pour le partage, c'est exactement ce que je disais à l'équipe la semaine
           </select>
         </div>
       </div>
-      <label class="check"><input type="checkbox" id="showButtons"> Afficher le bouton ✨ sur chaque publication</label>
+      <label class="check"><input type="checkbox" id="showButtons"> Afficher le bouton Comment Me sur chaque publication</label>
       <label class="check"><input type="checkbox" id="prefetch"> Préparer les propositions dès que je clique dans une zone de commentaire (instantané, mais envoie le texte à l'IA dès le clic et consomme plus de quota)</label>
       <label class="check"><input type="checkbox" id="readImages"> Lire les images des publications (Gemini, OpenAI, Claude, ou un modèle « vision »)</label>
       <label class="check"><input type="checkbox" id="learnStyle"> Apprendre de mes commentaires publiés pour affiner mon style</label>
@@ -86,21 +90,27 @@ Merci pour le partage, c'est exactement ce que je disais à l'équipe la semaine
       <button type="button" id="clearLearned" class="ghost">Effacer les commentaires appris</button>
     </section>
 
+    <section>
+      <h2>4. Mes données</h2>
+      <p class="hint">Tout est enregistré dans ce navigateur : clés API, réglages, exemples et commentaires appris.</p>
+      <button type="button" id="clearAll" class="ghost">Effacer toutes mes données</button>
+    </section>
+
     <section class="howto">
       <h2>Comment l'utiliser</h2>
       <ul>
-        <li>Clique dans la zone de commentaire : un <b>✨</b> apparaît à gauche. Clique dessus, l'extension lit toute seule la publication (et le commentaire auquel tu réponds).</li>
-        <li>Ou clique sur le <b>✨</b> en haut à droite d'une publication.</li>
+        <li>Clique dans la zone de commentaire : le bouton violet Comment Me apparaît à gauche. Clique dessus, l'extension lit toute seule la publication (et le commentaire auquel tu réponds).</li>
+        <li>Ou clique sur le bouton Comment Me en haut à droite d'une publication.</li>
         <li>Ou sélectionne un texte, puis <b>clic droit → Proposer un commentaire</b> (fonctionne sur tous les sites).</li>
         <li>Ou survole une publication et appuie sur <b>Alt+Maj+C</b>.</li>
-        <li>Sur ta page <b>Notifications</b>, clique sur <b>✨ Répondre aux tags</b> : une proposition est préparée pour chaque mention.</li>
+        <li>Sur ta page <b>Notifications</b>, clique sur <b>Répondre aux tags</b> : une proposition est préparée pour chaque mention.</li>
         <li>Choisis une proposition, modifie-la si besoin, clique <b>Insérer</b>, puis publie toi-même.</li>
       </ul>
     </section>
 
     <div class="bar">
       <button type="button" id="save">Enregistrer</button>
-      <span id="saved" class="status"></span>
+      <span id="saved" class="status" role="status"></span>
     </div>
   </main>
   <script src="providers.js"></script>

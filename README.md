@@ -8,11 +8,11 @@ Tu utilises **ta propre clé API** : aucun serveur intermédiaire, aucun abonnem
 
 ## Fonctionnalités
 
-- **Propositions prêtes à l'avance** (option, désactivée par défaut) : clique dans une zone de commentaire, l'IA commence à rédiger tout de suite. Le ✨ devient vert quand c'est prêt.
+- **Propositions prêtes à l'avance** (option, désactivée par défaut) : clique dans une zone de commentaire, l'IA commence à rédiger tout de suite. Le bouton s'entoure de vert quand c'est prêt.
 - **Affichage mot à mot** : le texte apparaît pendant qu'il s'écrit.
 - **Lecture automatique** de la publication et du commentaire auquel tu réponds, sans copier-coller (clique sur « Voir plus » si besoin).
 - **Reconnaît quand c'est toi qui es tagué.**
-- **Mode Notifications** : sur ta page de notifications, le bouton « ✨ Répondre aux tags » prépare une réponse pour chaque mention.
+- **Mode Notifications** : sur ta page de notifications, le bouton « Répondre aux tags » prépare une réponse pour chaque mention.
 - **📝 Résumer** une longue publication en 10 secondes : l'essentiel, les points clés et ce qu'on attend de toi.
 - **Lecture des images** des publications (avec Gemini, OpenAI, Claude ou un modèle « vision »).
 - **Apprentissage de ton style** à partir de tes exemples, d'une analyse automatique et des commentaires que tu publies vraiment.
@@ -20,6 +20,7 @@ Tu utilises **ta propre clé API** : aucun serveur intermédiaire, aucun abonnem
 - Clic droit sur un texte sélectionné → « Proposer un commentaire » (fonctionne sur **tous les sites**).
 - Raccourci **Alt+Maj+C**.
 - Bouton « Insérer » qui remplit la zone de commentaire. **C'est toi qui publies.**
+- **Modèle retiré ou quota atteint ?** L'extension essaie un modèle de secours, et les réglages listent les modèles disponibles.
 
 ## Fournisseurs d'IA
 
@@ -70,6 +71,7 @@ Pour une installation permanente, il faudra passer par la version publiée sur a
 Publier une version : mets à jour `version` dans `manifest.json`, puis `git tag vX.Y.Z && git push --tags`. GitHub Actions crée la release et le zip.
 
 ```bash
+npm test         # tests de la couche IA (Node 20 ou plus récent)
 npm run lint     # vérification Mozilla (web-ext)
 npm run build    # crée dist/comment_me-x.y.z.zip, à envoyer au Chrome Web Store, à Edge Add-ons et à Firefox Add-ons
 npm run firefox  # lance Firefox avec l'extension
@@ -83,9 +85,9 @@ Ollama refuse par défaut les requêtes venant d'une extension. Lance-le avec :
 
 ```bash
 # Windows (PowerShell)
-$env:OLLAMA_ORIGINS="chrome-extension://*"; ollama serve
+$env:OLLAMA_ORIGINS="chrome-extension://*,moz-extension://*"; ollama serve
 # macOS / Linux
-OLLAMA_ORIGINS="chrome-extension://*" ollama serve
+OLLAMA_ORIGINS="chrome-extension://*,moz-extension://*" ollama serve
 ```
 
 ## Confidentialité
@@ -103,6 +105,7 @@ background.js   Menus, raccourci, appels aux API d'IA, construction du prompt
 content.js      Boutons sur les publications, lecture du texte, fenêtre de propositions, insertion
 providers.js    Liste des fournisseurs et réglages par défaut
 options.*       Page de réglages
+test/           Tests
 ```
 
 ## Ça ne marche plus sur Facebook ou LinkedIn ?

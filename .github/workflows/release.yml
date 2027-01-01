@@ -19,6 +19,9 @@ jobs:
           V=$(jq -r .version manifest.json)
           [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME ≠ manifest v$V"; exit 1; }
 
+      - name: Tests
+        run: node --test
+
       - name: Construire le zip
         run: |
           mkdir dist

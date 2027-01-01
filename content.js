@@ -43,7 +43,9 @@
     if (site) startObserver();
   });
   chrome.storage.onChanged.addListener((ch) => {
-    if (ch.cm_settings) settings = { ...settings, ...migrate(ch.cm_settings.newValue) };
+    if (!ch.cm_settings) return;
+    settings = { ...settings, ...migrate(ch.cm_settings.newValue) };
+    jobs.clear(); // réglages changés : les anciennes propositions ne valent plus
   });
 
   // ---------- Génération (en flux, avec cache pour la préparation à l'avance) ----------
@@ -129,6 +131,9 @@
 
   // ---------- Apprentissage : on retient les commentaires que tu publies vraiment ----------
 
+  // Seuls les boutons qui publient comptent : « Fermer » ou « Annuler » vident aussi la zone.
+  const PUBLISH = /^(publier|post|commenter|comment|répondre|reply|envoyer|send)( (le |un |a |your )?(commentaire|comment|réponse|reply))?$/i;
+
   function captureSend(ed) {
     if (!settings.learnStyle) return;
     const text = (ed.value ?? ed.innerText ?? "").trim();
@@ -150,7 +155,8 @@
     }, true);
     document.addEventListener("click", (e) => {
       const b = e.target.closest?.('button, [role="button"]');
-      if (b && b !== fab && lastEditor && document.contains(lastEditor) && !b.closest("#comment-me-root")) captureSend(lastEditor);
+      if (!b || b === fab || !lastEditor || !document.contains(lastEditor) || b.closest("#comment-me-root")) return;
+      if ([b.getAttribute("aria-label"), b.innerText].some((t) => PUBLISH.test((t || "").trim()))) captureSend(lastEditor);
     }, true);
   }
 
@@ -541,6 +547,9 @@
       ed.dispatchEvent(new Event("input", { bubbles: true }));
       return "inserted";
     }
+    // La zone contient déjà du texte (ex. le nom tagué) : on ne colle pas les mots.
+    const current = ed.innerText || "";
+    if (current.trim() && !/\s$/.test(current)) text = " " + text;
     const sel = getSelection();
     const range = document.createRange();
     range.selectNodeContents(ed);
@@ -617,7 +626,24 @@
     .sumbtn:hover { border-color: #4f46e5; color: #3730a3; }
     .sum { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; color: #1d2129; }
     .sum:empty { display: none; }
-    .note { font-size: 11px; color: #8b949e; text-align: center; }
+    .note { font-size: 11px; color: #57606a; text-align: center; }
+    button:focus-visible, summary:focus-visible { outline: 2px solid #7c3aed; outline-offset: 2px; }
+    header button:focus-visible { outline-color: #c4b5fd; }
+    @media (max-width: 460px) { .wrap { right: 8px; left: 8px; bottom: 8px; width: auto; max-height: calc(100vh - 16px); } }
+    @media (prefers-color-scheme: dark) {
+      .wrap { background: #1c1b22; color: #eceaf2; color-scheme: dark; }
+      details, .card { background: #25232d; border-color: #3a3744; }
+      summary, .note { color: #b6b2c4; }
+      textarea, input, .card textarea, .chip, .row button, .sumbtn { background: #17161d; color: #eceaf2; border-color: #4a4656; }
+      .chip.on, .reply { background: #2f2a55; color: #d9d4ff; border-color: #8b7cf6; }
+      .row button.main { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+      .sumbtn:hover { color: #d9d4ff; border-color: #8b7cf6; }
+      .sum { background: #2e2817; border-color: #6b5a1e; color: #f3ead0; }
+      .err { background: #3a1d1f; border-color: #7a2e33; color: #ffb4b4; }
+      .err a { color: #ffb4b4; }
+      .skel { background: linear-gradient(90deg,#25232d 25%,#2f2d39 50%,#25232d 75%); background-size: 200% 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
   `;
 
   const INTENTS = [
@@ -662,15 +688,15 @@
           <div class="top">
             <details ${post ? "" : "open"}>
               <summary>${post ? escapeHTML(summary) : "Texte de la publication"}</summary>
-              <textarea class="post" placeholder="Sélectionne ou colle le texte de la publication…"></textarea>
+              <textarea class="post" aria-label="Texte de la publication" placeholder="Sélectionne ou colle le texte de la publication…"></textarea>
             </details>
             <button class="sumbtn" title="Résumer la publication">${svg(I.doc, 14)}Résumer</button>
           </div>
-          <div class="sum"></div>
-          <div class="chips">${INTENTS.map(([v, l], i) => `<button class="chip${i ? "" : " on"}" data-v="${escapeHTML(v)}">${l}</button>`).join("")}</div>
-          <input class="extra" placeholder="Consigne en plus (optionnel), puis Entrée">
+          <div class="sum" aria-live="polite"></div>
+          <div class="chips" role="group" aria-label="Ton du commentaire">${INTENTS.map(([v, l], i) => `<button class="chip${i ? "" : " on"}" aria-pressed="${!i}" data-v="${escapeHTML(v)}">${l}</button>`).join("")}</div>
+          <input class="extra" aria-label="Consigne en plus" placeholder="Consigne en plus (optionnel), puis Entrée">
           <button class="go">Proposer des commentaires</button>
-          <div class="out"></div>
+          <div class="out" aria-live="polite" aria-busy="false"></div>
           <div class="note">Rien n'est publié automatiquement : c'est toi qui publies.</div>`);
 
     const $ = (s) => root.querySelector(s);
@@ -679,8 +705,10 @@
 
     root.querySelectorAll(".chip").forEach((c) =>
       c.addEventListener("click", () => {
-        root.querySelectorAll(".chip").forEach((x) => x.classList.remove("on"));
-        c.classList.add("on");
+        root.querySelectorAll(".chip").forEach((x) => {
+          x.classList.toggle("on", x === c);
+          x.setAttribute("aria-pressed", x === c);
+        });
         intent = c.dataset.v;
         if ($(".post").value.trim()) run();
       })
@@ -742,6 +770,7 @@
   function renderJob(out, job, { actions, onDone }) {
     const cards = [];
     const render = (j) => {
+      out.setAttribute("aria-busy", !j.done);
       if (j.error) {
         out.innerHTML = `<div class="err">${escapeHTML(j.error)}<br><a class="o2">Ouvrir les réglages</a></div>`;
         out.querySelector(".o2").addEventListener("click", () => chrome.runtime.sendMessage({ type: "cm-open-options" }));
@@ -753,7 +782,7 @@
         if (!cards[i]) {
           const card = document.createElement("div");
           card.className = "card";
-          card.innerHTML = `<textarea rows="3"></textarea><div class="row"></div>`;
+          card.innerHTML = `<textarea rows="3" aria-label="Proposition ${i + 1}"></textarea><div class="row"></div>`;
           const ta = card.querySelector("textarea");
           actions.forEach(([label, main, fn]) => {
             const b = document.createElement("button");

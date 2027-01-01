@@ -74,11 +74,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "cm-stream") return;
   let closed = false;
-  port.onDisconnect.addListener(() => (closed = true));
+  // Fenêtre fermée : on coupe la demande en cours pour ne pas consommer le quota.
+  const stop = new AbortController();
+  port.onDisconnect.addListener(() => {
+    closed = true;
+    stop.abort();
+  });
   port.onMessage.addListener(async (req) => {
     if (req.mode === "summary") {
       try {
-        const text = await summarize(req, (t) => !closed && port.postMessage({ type: "delta", text: t }));
+        const text = await summarize(req, (t) => !closed && port.postMessage({ type: "delta", text: t }), stop.signal);
         if (!closed) port.postMessage({ type: "done", text });
       } catch (e) {
         if (!closed) port.postMessage({ type: "error", error: e.message });
@@ -88,7 +93,7 @@ chrome.runtime.onConnect.addListener((port) => {
     try {
       const suggestions = await generate(req, (partial) => {
         if (!closed) port.postMessage({ type: "delta", suggestions: partial });
-      });
+      }, stop.signal);
       if (!closed) port.postMessage({ type: "done", suggestions });
     } catch (e) {
       if (!closed) port.postMessage({ type: "error", error: e.message });
@@ -152,14 +157,16 @@ Règles :
   }
 
   const platform = { linkedin: "LinkedIn", facebook: "Facebook" }[req.platform] || "un site web";
+  // Le texte lu sur la page ne doit pas pouvoir fermer nos balises et passer pour une consigne.
+  const data = (t, max) => (t || "").replace(/<\/?\s*(publication|commentaire)[^>]*>/gi, "").slice(0, max);
   let user = `Plateforme : ${platform}\n`;
   if (req.source === "notification") {
     user += "Il s'agit seulement de l'extrait d'une notification : réponds à partir de ce qui est disponible.\n";
   }
   if (req.author) user += `Auteur de la publication : ${req.author}\n`;
-  user += `\n<publication>\n${(req.post || "").slice(0, 5000)}\n</publication>\n`;
+  user += `\n<publication>\n${data(req.post, 5000)}\n</publication>\n`;
   if (req.comment) {
-    user += `\nL'utilisateur RÉPOND au commentaire suivant${req.commentAuthor ? ` de ${req.commentAuthor}` : ""}, pas directement à la publication :\n<commentaire>\n${req.comment.slice(0, 1500)}\n</commentaire>\n`;
+    user += `\nL'utilisateur RÉPOND au commentaire suivant${req.commentAuthor ? ` de ${req.commentAuthor}` : ""}, pas directement à la publication :\n<commentaire>\n${data(req.comment, 1500)}\n</commentaire>\n`;
   }
   if (req.images?.length) user += `\nLa ou les images de la publication sont jointes.`;
   if (req.intent && req.intent !== "auto") user += `\nTon voulu : ${req.intent}.`;
@@ -169,8 +176,14 @@ Règles :
   return { system, user };
 }
 
+// Certains modèles « réfléchissent » à voix haute : on n'affiche pas ce passage.
+const stripThinking = (raw) => (raw || "").replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+
 function splitSuggestions(raw) {
-  let text = (raw || "").replace(/^```\w*\s*|\s*```$/g, "").trim();
+  let text = stripThinking(raw)
+    .replace(/^```\w*\s*|\s*```$/g, "")
+    .replace(/\n\s*=+\s*$/, "") // séparateur à moitié arrivé pendant le flux
+    .trim();
   // Certains modèles répondent quand même en JSON.
   if (/^[\[{]/.test(text)) {
     try {
@@ -204,37 +217,60 @@ async function fetchImage(url) {
 
 // ---------- Appels API (en flux) ----------
 
-// Modèles de secours quand le modèle choisi est surchargé (erreurs 5xx).
-const FALLBACK_MODELS = {
-  gemini: ["gemini-flash-lite-latest", "gemini-2.5-flash"],
-  groq: ["llama-3.1-8b-instant"],
-  openrouter: ["deepseek/deepseek-chat-v3-0324:free"]
-};
+// Temps maximal sans rien recevoir avant d'abandonner.
+const TIMEOUT_MS = 45_000;
+const RETRY_MS = 1200;
 
-async function streamAI(s, system, user, images = [], onText = () => {}) {
-  const chosen = (s.models[s.provider] || "").trim() || CM_PROVIDERS[s.provider]?.model;
-  const models = [chosen, chosen, ...(FALLBACK_MODELS[s.provider] || []).filter((m) => m !== chosen)];
+// Essaie le modèle choisi, puis les modèles de secours du fournisseur :
+// serveur surchargé (5xx), quota atteint (429) ou modèle retiré.
+async function streamAI(s, system, user, images = [], onText = () => {}, signal) {
+  const p = CM_PROVIDERS[s.provider] || CM_PROVIDERS.gemini;
+  const custom = (s.models[s.provider] || "").trim();
+  const first = custom || (images.length && p.visionModel) || p.model;
+  const models = [...new Set([first, ...(images.length ? [] : [p.model]), ...(p.fallbacks || [])])];
   let last;
+  let retried = false;
   for (let i = 0; i < models.length; i++) {
     let wrote = false;
     try {
       const sm = { ...s, models: { ...s.models, [s.provider]: models[i] } };
-      return await streamOnce(sm, system, user, images, (t) => ((wrote = true), onText(t)));
+      return await streamOnce(sm, system, user, images, (t) => ((wrote = true), onText(t)), signal);
     } catch (e) {
       last = e;
-      // On ne réessaie que si le serveur est surchargé et que rien n'a encore été affiché.
-      if (wrote || !(e.status >= 500 && e.status < 600)) throw e;
-      await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 400));
+      const overloaded = e.status >= 500 && e.status < 600;
+      if (wrote || signal?.aborted || !(overloaded || e.status === 429 || e.gone)) throw e;
+      if (overloaded) {
+        await new Promise((r) => setTimeout(r, RETRY_MS));
+        if (!retried) {
+          retried = true;
+          i--; // un second essai sur le même modèle avant de changer
+        }
+      }
     }
   }
   throw last;
 }
 
-async function streamOnce(s, system, user, images = [], onText = () => {}) {
+// Réglages propres à chaque famille de modèles (API compatibles OpenAI).
+function modelParams(provider, model) {
+  if (provider === "openai" && /^(gpt-[5-9]|o\d)/.test(model)) {
+    return { max_completion_tokens: 2048, reasoning_effort: "none" };
+  }
+  if (provider === "groq" && model.startsWith("openai/gpt-oss")) {
+    return { temperature: 0.9, max_completion_tokens: 2048, reasoning_effort: "low", include_reasoning: false };
+  }
+  if (provider === "groq" && model.startsWith("qwen/")) {
+    return { temperature: 0.9, max_completion_tokens: 2048, reasoning_effort: "none" };
+  }
+  return { temperature: 0.9, max_tokens: 2048 };
+}
+
+async function streamOnce(s, system, user, images = [], onText = () => {}, signal) {
   const p = CM_PROVIDERS[s.provider] || CM_PROVIDERS.gemini;
   const key = (s.keys[s.provider] || "").trim();
   const model = (s.models[s.provider] || "").trim() || p.model;
-  if (!key && !p.noKey) {
+  // Une API « autre » peut être un serveur local sans clé.
+  if (!key && !p.noKey && s.provider !== "custom") {
     throw new Error("Aucune clé API configurée. Ouvre les réglages de Comment Me.");
   }
   if (!model) throw new Error("Aucun modèle configuré dans les réglages.");
@@ -255,19 +291,19 @@ async function streamOnce(s, system, user, images = [], onText = () => {}) {
         parts: [{ text: user }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))]
       }],
       generationConfig: {
-        temperature: 0.9,
-        maxOutputTokens: 1024,
-        // La « réflexion » rend Gemini bien plus lent ; inutile pour un commentaire.
-        ...(fast ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+        // La réflexion compte dans cette limite : 1024 coupait les réponses.
+        maxOutputTokens: 4096,
+        // La « réflexion » rend Gemini plus lent ; on la réduit au minimum accepté partout.
+        ...(fast ? { thinkingConfig: { thinkingLevel: "low" } } : {})
       }
     });
     const onData = (d) => (d.candidates?.[0]?.content?.parts || []).forEach((x) => !x.thought && push(x.text));
     try {
-      await sse(url, { "x-goog-api-key": key }, body(true), onData);
+      await sse(url, { "x-goog-api-key": key }, body(true), onData, signal);
     } catch (e) {
-      // Certains modèles refusent de désactiver la réflexion : on réessaie sans.
-      if (!/think|budget/i.test(e.message)) throw e;
-      await sse(url, { "x-goog-api-key": key }, body(false), onData);
+      // Les anciens modèles ne connaissent pas ce réglage : on réessaie sans.
+      if (e.status !== 400 || !/think/i.test(e.detail || e.message)) throw e;
+      await sse(url, { "x-goog-api-key": key }, body(false), onData, signal);
     }
     return full;
   }
@@ -285,7 +321,8 @@ async function streamOnce(s, system, user, images = [], onText = () => {}) {
         "anthropic-dangerous-direct-browser-access": "true"
       },
       { model, max_tokens: 1024, stream: true, system, messages: [{ role: "user", content }] },
-      (d) => d.type === "content_block_delta" && push(d.delta?.text)
+      (d) => d.type === "content_block_delta" && push(d.delta?.text),
+      signal
     );
     return full;
   }
@@ -301,28 +338,54 @@ async function streamOnce(s, system, user, images = [], onText = () => {}) {
     : user;
   await sse(`${base}/chat/completions`, headers, {
     model,
-    temperature: 0.9,
-    max_tokens: 1024,
+    ...modelParams(s.provider, model),
     stream: true,
     messages: [
       { role: "system", content: system },
       { role: "user", content }
     ]
-  }, (d) => push(d.choices?.[0]?.delta?.content));
+  }, (d) => push(d.choices?.[0]?.delta?.content), signal);
   return full;
 }
 
-async function sse(url, headers, body, onData) {
+async function sse(url, headers, body, onData, signal) {
+  const ctrl = new AbortController();
+  const cancel = () => ctrl.abort();
+  signal?.addEventListener("abort", cancel);
+  let timedOut = false;
+  let timer;
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, TIMEOUT_MS);
+  };
+  alive();
+  try {
+    await sseRequest(url, headers, body, onData, ctrl.signal, alive);
+  } catch (e) {
+    if (timedOut) throw new Error("L'IA ne répond pas. Réessaie, ou change de fournisseur dans les réglages.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function sseRequest(url, headers, body, onData, signal, alive) {
   let r;
   try {
     r = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal
     });
   } catch {
     throw new Error("Impossible de joindre l'API (connexion, URL ou Ollama non lancé ?).");
   }
+  alive();
   if (!r.ok) {
     const text = await r.text();
     let detail = text;
@@ -331,10 +394,13 @@ async function sse(url, headers, body, onData) {
       const j0 = Array.isArray(j) ? j[0] : j;
       detail = j0.error?.message || j0.message || j0.error || text;
     } catch {}
-    const err = (m) => Object.assign(new Error(m), { status: r.status });
+    // Modèle retiré ou inconnu : le message varie selon le fournisseur.
+    const gone = r.status === 404 || /decommission|model_not_found|model.{0,60}(not found|does not exist|no longer|not supported|deprecated)/i.test(text);
+    const err = (m) => Object.assign(new Error(m), { status: r.status, gone, detail: String(detail) });
     if (r.status === 401 || r.status === 403) throw err(`Clé API refusée (${r.status}). Vérifie-la dans les réglages.`);
     if (r.status >= 500) throw err("Le modèle d'IA est surchargé en ce moment (erreur " + r.status + "). Réessaie dans une minute, ou choisis Groq dans les réglages.");
     if (r.status === 429) throw err("Limite gratuite atteinte pour le moment. Réessaie dans un instant ou change de fournisseur.");
+    if (gone) throw err("Ce modèle n'est plus disponible chez le fournisseur. Vide le champ « Modèle » dans les réglages, ou choisis-en un dans la liste.");
     throw err(`Erreur API ${r.status} : ${String(detail).slice(0, 300)}`);
   }
 
@@ -356,6 +422,7 @@ async function sse(url, headers, body, onData) {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    alive();
     buf += dec.decode(value, { stream: true });
     const lines = buf.split(/\r?\n/);
     buf = lines.pop();
@@ -372,7 +439,7 @@ async function sse(url, headers, body, onData) {
 
 // ---------- Fonctions principales ----------
 
-async function generate(req, onPartial) {
+async function generate(req, onPartial, signal) {
   const s = await cmGetSettings();
   const { cm_learned = [] } = s.learnStyle ? await chrome.storage.local.get("cm_learned") : {};
   const learned = cm_learned.filter((x) => !req.platform || x.platform === req.platform || cm_learned.length < 8).slice(0, 15);
@@ -383,15 +450,15 @@ async function generate(req, onPartial) {
 
   const run = (imgs) => {
     const { system, user } = buildPrompt(s, { ...req, images: imgs }, learned);
-    return streamAI(s, system, user, imgs, (full) => onPartial?.(splitSuggestions(full)));
+    return streamAI(s, system, user, imgs, (full) => onPartial?.(splitSuggestions(full)), signal);
   };
 
   let raw;
   try {
     raw = await run(images);
   } catch (e) {
-    // Modèle sans vision : on réessaie sans les images.
-    if (!images.length || e.status !== 400) throw e;
+    // Modèle sans vision (ou modèle « images » indisponible) : on réessaie sans les images.
+    if (!images.length || !(e.status === 400 || e.gone)) throw e;
     raw = await run([]);
   }
   const suggestions = splitSuggestions(raw);
@@ -399,7 +466,7 @@ async function generate(req, onPartial) {
   return suggestions;
 }
 
-async function summarize(req, onText) {
+async function summarize(req, onText, signal) {
   const s = await cmGetSettings();
   const lang = s.language === "en" ? "anglais" : "français";
   let system = `Tu aides quelqu'un à comprendre une publication de réseau social en 10 secondes.
@@ -424,10 +491,10 @@ ${req.comment.slice(0, 1500)}
     ? (await Promise.all(req.images.slice(0, 2).map(fetchImage))).filter(Boolean)
     : [];
   try {
-    return (await streamAI(s, system, user, images, onText)).trim();
+    return stripThinking(await streamAI(s, system, user, images, (t) => onText?.(stripThinking(t)), signal));
   } catch (e) {
-    if (!images.length || e.status !== 400) throw e;
-    return (await streamAI(s, system, user, [], onText)).trim();
+    if (!images.length || !(e.status === 400 || e.gone)) throw e;
+    return stripThinking(await streamAI(s, system, user, [], (t) => onText?.(stripThinking(t)), signal));
   }
 }
 
@@ -438,5 +505,5 @@ async function analyzeStyle(examples) {
   if (!all) throw new Error("Colle d'abord quelques-uns de tes commentaires.");
   const system =
     "Tu analyses le style d'écriture d'une personne sur les réseaux sociaux. Décris-le en 5 à 10 puces courtes et concrètes, en français : longueur habituelle, tutoiement/vouvoiement, emojis (lesquels, combien), expressions récurrentes, ponctuation, majuscules, niveau de langue, façon de commencer et de finir. Réponds seulement avec les puces.";
-  return (await streamAI(s, system, all.slice(0, 8000))).trim();
+  return stripThinking(await streamAI(s, system, all.slice(0, 8000)));
 }
